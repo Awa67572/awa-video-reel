@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""45 starter video effects for Claude
+"""48 video effects for Claude
 
 One effect:    python fx.py orbit in.mp4 out.mp4 --start 3.2 --end 6
 Many effects:  python fx.py --plan plan.json in.mp4 out.mp4
 Quick check:   python fx.py --plan plan.json in.mp4 check.png --still 4.5
 List them:     python fx.py --list
 """
-import argparse, json, math, os, random, subprocess, sys
+import argparse, gc, hashlib, json, math, os, random, subprocess, sys
 import numpy as np
 import cv2
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
@@ -154,6 +154,7 @@ def camera(c, zoom, cx, cy):
     c.img = cv2.warpAffine(c.img, M, (c.W, c.H), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT)
     c.m = cv2.warpAffine(c.m, M, (c.W, c.H), flags=cv2.INTER_LINEAR)
     c.fx, c.fy, c.fw = (c.fx - x0) * zoom, (c.fy - y0) * zoom, c.fw * zoom
+    if getattr(c, 'move', None) is not None: c.move = _w_then(c.move, M)      # so full-size detail can follow (fx_worlds.py)
 
 
 def face_cam(c, zoom, head_at=0.40):
@@ -2062,6 +2063,9 @@ def fx_place_in_grid(c, e):
 
 
 # Optional private effects (not part of the public pack). If fx_private.py sits next to this file, its effects load too.
+for _f in ('fx_worlds.py',):               # the big scene changes: black-hole, clone-tunnel, glass-break
+    _w = os.path.join(os.path.dirname(os.path.abspath(__file__)), _f)
+    if os.path.exists(_w): exec(compile(open(_w, encoding='utf-8').read(), _w, 'exec'))
 _PRIV = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fx_private.py')
 if os.path.exists(_PRIV): exec(open(_PRIV).read(), globals())
 
@@ -2077,7 +2081,7 @@ def probe(path):
 
 
 def read_frames(path, W, H, fr):
-    p = subprocess.Popen(['ffmpeg', '-v', 'error', '-i', path, '-vf', f'fps={fr},scale={W}:{H}:flags=bicubic,format=rgb24', '-f', 'rawvideo', '-'],
+    p = subprocess.Popen(['ffmpeg', '-v', 'error', '-threads', os.environ.get('FX_THREADS', '0'), '-i', path, '-vf', f'fps={fr},scale={W}:{H}:flags=bicubic,format=rgb24', '-f', 'rawvideo', '-'],
                          stdout=subprocess.PIPE, bufsize=10 ** 8)
     n = W * H * 3
     try:
@@ -2106,7 +2110,32 @@ class Tracker:
             base_options=BaseOptions(model_asset_path=os.path.join(ROOT, 'models', 'selfie_segmenter.tflite')),
             running_mode=vision.RunningMode.VIDEO, output_confidence_masks=True, output_category_mask=False))
         self.fd = cv2.FaceDetectorYN.create(os.path.join(ROOT, 'models', 'yunet.onnx'), '', (aw, ah), 0.6, 0.3, 20)
-        self.prev = None
+        self.prev = None; self.last = None; self.rel = 0.84; self.wait = 0
+
+    def reset(self): self.prev = None; self.last = None; self.wait = 0
+
+    def pick(self, cands, m):
+        """The face, or the last good one when the finder is fooled (raised hands and a chest can look like a big face).
+        A sudden jump in place or size only counts when the top of the head moved with it, as it does on a real cut."""
+        rows = np.where((m > 0.5).sum(1) > m.shape[1] * 0.03)[0]; top = float(rows[0]) if len(rows) else None
+        best = lambda c: max(c, key=lambda r: r[2] * r[3] * r[-1]) if c else None
+        box = lambda r: (float(r[0] + r[2] / 2), float(r[1] + r[3] / 2), float(r[2]))
+        rel = lambda b: (b[1] - top) / b[2] if top is not None else self.rel
+        if self.last is None:
+            r = best([r for r in cands if 0.35 < rel(box(r)) < 1.15]) if cands else None
+            r = r if r is not None else best(cands)
+            if r is None: return None
+            self.last = box(r); self.rel = min(1.1, max(0.45, rel(self.last))); return self.last
+        lx, ly, lw = self.last
+        near = [r for r in cands if math.hypot(box(r)[0] - lx, box(r)[1] - ly) < 0.5 * lw and 0.7 < box(r)[2] / lw < 1.4]
+        if near:
+            self.last = box(best(near)); self.wait = 0
+            if 0.45 < rel(self.last) < 1.1: self.rel += 0.05 * (rel(self.last) - self.rel)
+            return self.last
+        real = [r for r in cands if abs(rel(box(r)) - self.rel) < 0.2]
+        self.wait = self.wait + 1 if real else 0
+        if self.wait >= 3: self.last = box(best(real)); self.wait = 0
+        return self.last
 
     def __call__(self, rgb, ms):
         img = self.mp.Image(image_format=self.mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb))
@@ -2118,10 +2147,8 @@ class Tracker:
         if self.prev is not None: m = 0.65 * m + 0.35 * self.prev
         self.prev = m
         _, f = self.fd.detect(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
-        face = None
-        if f is not None and len(f):
-            r = max(f, key=lambda r: r[2] * r[3] * r[-1]); face = (r[0] + r[2] / 2, r[1] + r[3] / 2, r[2])
-        else:
+        face = self.pick(list(f) if f is not None else [], m)
+        if face is None:
             rows = np.where((m > 0.5).sum(1) > m.shape[1] * 0.01)[0]
             if len(rows):
                 top = rows[0]; band = m[top:top + max(4, int(m.shape[0] * 0.06))] > 0.5; xs = np.where(band.any(0))[0]
@@ -2133,12 +2160,91 @@ def smooth(vals, fps, tau=0.18):
     idx = [i for i, v in enumerate(vals) if v is not None]
     if not idx: return None
     arr = np.array([vals[i] if vals[i] is not None else (np.nan,) * 3 for i in range(len(vals))], np.float64)
+    if len(arr) > 6:                    # drop one-off slips before smoothing, so they never spread
+        pad = np.pad(arr, ((3, 3), (0, 0)), mode='edge'); med = np.stack([pad[k:k + len(arr)] for k in range(7)])
+        with np.errstate(all='ignore'):
+            import warnings
+            with warnings.catch_warnings(): warnings.simplefilter('ignore'); arr = np.where(np.isnan(arr), np.nan, np.nanmedian(med, 0))
     for k in range(3):
         col = arr[:, k]; good = ~np.isnan(col); col[~good] = np.interp(np.where(~good)[0], np.where(good)[0], col[good]); arr[:, k] = col
     a = 1 - math.exp(-1 / (fps * tau))  # forward then backward pass, so the smoothing has no lag
     for i in range(1, len(arr)): arr[i] = arr[i - 1] + a * (arr[i] - arr[i - 1])
     for i in range(len(arr) - 2, -1, -1): arr[i] = arr[i + 1] + a * (arr[i] - arr[i + 1])
     return arr
+
+
+TRACK_VERSION = 2
+class TrackCache:
+    """Remembers where the person is, so check frames and re-renders of the same video skip the slow part."""
+    def __init__(self, src, dst, aw, ah, fr):
+        st = os.stat(src); k = f'{os.path.abspath(src)}|{st.st_size}|{int(st.st_mtime)}|{aw}x{ah}|{fr}|{TRACK_VERSION}'
+        d = os.environ.get('FX_CACHE') or os.path.join(os.path.dirname(os.path.abspath(dst)), 'track-cache')
+        self.p = os.path.join(d, hashlib.sha1(k.encode()).hexdigest()[:16] + '.npz'); self.masks, self.faces, self.new, self.eof = {}, {}, False, None
+        if os.path.exists(self.p):
+            try:
+                z = np.load(self.p); off = np.r_[0, np.cumsum(z['size'])]; self.eof = int(z['eof']) if int(z['eof']) >= 0 else None
+                for n, i in enumerate(z['idx']): self.masks[int(i)] = z['blob'][off[n]:off[n + 1]]; self.faces[int(i)] = None if np.isnan(z['face'][n][0]) else tuple(z['face'][n])
+            except Exception: self.masks, self.faces, self.eof = {}, {}, None
+    def put(self, i, m, face): self.masks[i] = cv2.imencode('.png', m, [cv2.IMWRITE_PNG_COMPRESSION, 1])[1].ravel(); self.faces[i] = face; self.new = True
+    def mask(self, i): return cv2.imdecode(self.masks[i], cv2.IMREAD_GRAYSCALE) if i in self.masks else None
+    def save(self):
+        if not self.new: return
+        os.makedirs(os.path.dirname(self.p), exist_ok=True); ix = sorted(self.masks)
+        np.savez(self.p, eof=-1 if self.eof is None else self.eof, idx=np.array(ix), size=np.array([len(self.masks[i]) for i in ix]), blob=np.concatenate([self.masks[i] for i in ix]),
+                 face=np.array([self.faces[i] or (np.nan,) * 3 for i in ix], np.float64))
+
+
+# how the picture is saved. FX_FAST=1 is for a file that goes on to another step (as in awa-video-reel): better quality,
+# quicker, and less than half the memory, but a bigger file
+ENC = ['-c:v', 'libx264', '-crf', '13', '-preset', 'veryfast', '-threads', os.environ.get('FX_THREADS', '4')] if os.environ.get('FX_FAST') == '1' else \
+      ['-c:v', 'libx264', '-crf', '17', '-preset', 'medium', '-threads', os.environ.get('FX_THREADS', '0')]
+
+
+def free_memory():
+    """Free memory in GB (a careful guess where the computer won't say)."""
+    try:
+        if os.name == 'nt':
+            import ctypes
+            class M(ctypes.Structure): _fields_ = [('n', ctypes.c_ulong), ('load', ctypes.c_ulong)] + [(k, ctypes.c_ulonglong) for k in ('tot', 'free', 'a', 'b', 'c', 'd', 'e')]
+            m = M(); m.n = ctypes.sizeof(M); ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)); return m.free / 2 ** 30
+        for l in open('/proc/meminfo'):
+            if l.startswith('MemAvailable'): return int(l.split()[1]) / 2 ** 20
+    except Exception: pass
+    return 4.0
+
+
+def render_parts(a, dst, src, fxs, cache, fps, dur, px):
+    """Render a longer video in 2 to 4 parts at once, then join them. Parts only meet where no effect is running,
+    so the result is the same picture for picture. Returns False when one part is the better choice."""
+    cpu = os.cpu_count() or 2; each = 2.4 if any(f.name in ('black-hole', 'clone-tunnel', 'glass-break') for f in fxs) else 1.4   # GB one part needs at 1080 x 1920
+    J = a.jobs or max(1, min(4, cpu // 4, int((free_memory() - 1.5) / (each * px / 2.07e6)))); total = int(math.ceil(dur * fps)) + 2      # always leave 1.5 GB for the person's other programs
+    busy = np.zeros(total, bool); joint = np.ones(total + 1, bool)
+    for f in fxs:
+        s, e = int(math.ceil(f.start * fps - 1e-6)), min(total, int(math.ceil(f.end * fps - 1e-6))); busy[s:e] = True; joint[s + 1:e] = False
+    if J < 2 or busy.sum() < 2 * fps: return False
+    work = np.r_[0, np.cumsum(1 + 11 * busy)]; cuts = [0]
+    for k in range(1, J):
+        ok = np.nonzero(joint)[0]; c = int(ok[np.argmin(np.abs(work[ok] - work[-1] * k / J))])
+        if c > cuts[-1] + fps / 2 and c < total - fps / 2: cuts.append(c)
+    if len(cuts) < 2: return False
+    cuts.append(1 << 30); print(f'Pass 2: adding the effects, {len(cuts) - 1} parts at a time...', flush=True)
+    base = [sys.executable, '-X', 'utf8'] + (['-I'] if sys.flags.isolated else []) + [os.path.abspath(__file__), '--width', str(a.width)]; tmp = os.path.splitext(dst)[0]
+    pl = tmp + '.plan.json'; json.dump({'effects': [dict(f.o, fx=f.name, start=f.start, end=f.end) for f in fxs]}, open(pl, 'w', encoding='utf-8')); parts = [f'{tmp}.part{k}.mp4' for k in range(len(cuts) - 1)]
+    ps = [subprocess.Popen(base + ['--plan', pl, '--part', f'{cuts[k]}:{cuts[k + 1]}', src, p], stdout=subprocess.DEVNULL, env=dict(os.environ, FX_THREADS=str(max(2, cpu // (len(cuts) - 1))))) for k, p in enumerate(parts)]; ok = all([p.wait() == 0 for p in ps]) and all(os.path.exists(p) for p in parts)
+    if ok:
+        lst = tmp + '.parts.txt'; open(lst, 'w', encoding='utf-8').write(''.join("file '" + os.path.abspath(p).replace(os.sep, '/').replace("'", "'\\''") + "'\n" for p in parts))
+        ok = subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', lst, '-i', src, '-map', '0:v', '-map', '1:a:0?', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-shortest', '-movflags', '+faststart', dst]).returncode == 0; os.remove(lst)
+    for p in parts + [pl]:
+        if os.path.exists(p): os.remove(p)
+    print('Done: ' + dst if ok else '  parts did not work here, rendering in one go', flush=True); return ok
+
+
+def thumbnails(src, dur, aw, ah, n=10):
+    out = []
+    for j in range(n):
+        p = subprocess.run(['ffmpeg', '-v', 'error', '-ss', f'{dur * (j + 0.5) / n:.2f}', '-i', src, '-frames:v', '1', '-vf', f'scale={aw}:{ah}', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], capture_output=True).stdout
+        if len(p) == aw * ah * 3: out.append(Image.fromarray(np.frombuffer(p, np.uint8).reshape(ah, aw, 3).copy()))
+    return out
 
 
 class Ctx: pass
@@ -2169,13 +2275,15 @@ def main():
     ap.add_argument('--text'); ap.add_argument('--images'); ap.add_argument('--opt', action='append', default=[], help='key=value')
     ap.add_argument('--still', help='comma-separated seconds: save PNG check frames instead of a video')
     ap.add_argument('--width', type=int, default=1080, help='short side of the output (1080 default, 2160 for 4K)')
+    ap.add_argument('--jobs', type=int, default=0, help='how many parts to render at once (default: what this computer can take)')
+    ap.add_argument('--part', help=argparse.SUPPRESS)      # "first:last" frame, used by --jobs
     ap.add_argument('--list', action='store_true')
     a = ap.parse_args()
     if a.list:
         for i, (k, (_, d)) in enumerate(EFFECTS.items()): print(f'{i + 1:2d}. {k:15s} {d}')
         return
     if a.plan:
-        src, dst = a.args[0], a.args[1]; plan = json.load(open(a.plan))
+        src, dst = a.args[0], a.args[1]; plan = json.load(open(a.plan, encoding='utf-8'))
         plan = plan.get('effects', plan) if isinstance(plan, dict) else plan
     else:
         name, src, dst = a.args[0], a.args[1], a.args[2]
@@ -2195,29 +2303,41 @@ def main():
     aw = 540 if sw <= sh else int(round(540 * sw / sh / 2)) * 2; ah = int(round(aw * sh / sw / 2)) * 2
     fxs = [Fx(d, fps) for d in plan]
     inwin = lambda t: any(f.start - 0.5 <= t < f.end + 0.5 for f in fxs)
-    print(f'Pass 1: tracking you ({len(fxs)} effect{"s" * (len(fxs) > 1)})...', flush=True)
-    trk = Tracker(aw, ah); masks, faces, thumbs = {}, [], []
-    n_thumb = 10; thumb_at = {int(dur * fps * (j + 0.5) / n_thumb) for j in range(n_thumb)}
-    for i, fr_ in enumerate(read_frames(src, aw, ah, fr)):
-        t = i / fps
-        if i in thumb_at: thumbs.append(Image.fromarray(fr_.copy()))
-        if inwin(t):
-            m, f = trk(fr_, int(t * 1000)); masks[i] = m; faces.append(f)
-        else:
-            faces.append(None); trk.prev = None
+    total = int(math.ceil(dur * fps)) + 2; want = [i for i in range(total) if inwin(i / fps)]
+    cache = TrackCache(src, dst, aw, ah, fr); todo = {i for i in want if cache.eof is None or i < cache.eof} - set(cache.masks)
+    if todo:
+        print(f'Pass 1: tracking you ({len(fxs)} effect{"s" * (len(fxs) > 1)})...', flush=True)
+        trk = Tracker(aw, ah); lastn = max(todo); i = -1
+        for i, fr_ in enumerate(read_frames(src, aw, ah, fr)):
+            if i > lastn: break
+            if i in todo: m, f = trk(fr_, int(i / fps * 1000)); cache.put(i, m, f)
+            elif i in cache.masks: trk.prev = None; trk.last = cache.faces[i] or trk.last
+            else: trk.reset()
+        else: cache.eof = i + 1; cache.new = True      # ran out of pictures: remember where the video really ends
+        cache.save(); trk = None; gc.collect()
+    else: print('Pass 1: already tracked, reusing it', flush=True)
+    faces = [cache.faces.get(i) if inwin(i / fps) else None for i in range(total)]
     sm = smooth(faces, fps)
     if sm is None: sm = np.tile([aw / 2, ah * 0.33, aw * 0.15], (len(faces), 1))
-    for f in fxs:
-        if f.name in CARD_FX: f.cards = load_cards(f.o.get('images'), thumbs)
+    if any(f.name in CARD_FX for f in fxs):
+        thumbs = thumbnails(src, dur, aw, ah)
+        for f in fxs:
+            if f.name in CARD_FX: f.cards = load_cards(f.o.get('images'), thumbs)
     stills = sorted({int(round(float(s) * fps)) for s in a.still.split(',')}) if a.still else None
+    first, last = (int(v) for v in a.part.split(':')) if a.part else (0, 1 << 30)
+    if not stills and not a.part and render_parts(a, dst, src, fxs, cache, fps, dur, W * H): return
     enc = None
-    if not stills:
+    if a.part:
+        enc = subprocess.Popen(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{W}x{H}', '-r', str(fr), '-i', '-', *ENC, '-pix_fmt', 'yuv420p', '-video_track_timescale', '90000', dst], stdin=subprocess.PIPE)
+    elif not stills:
         enc = subprocess.Popen(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{W}x{H}', '-r', str(fr), '-i', '-',
-                                '-i', src, '-map', '0:v', '-map', '1:a:0?', '-c:v', 'libx264', '-crf', '17', '-preset', 'medium', '-pix_fmt', 'yuv420p',
+                                '-i', src, '-map', '0:v', '-map', '1:a:0?', *ENC, '-pix_fmt', 'yuv420p',
                                 '-c:a', 'aac', '-b:a', '192k', '-shortest', '-movflags', '+faststart', dst], stdin=subprocess.PIPE)
-    print('Pass 2: adding the effects...', flush=True)
-    sc = W / aw; total = int(dur * fps)
+    if not a.part: print('Pass 2: adding the effects...', flush=True)
+    sc = W / aw
     for i, frame in enumerate(read_frames(src, W, H, fr)):
+        if i < first: continue
+        if i >= last: break
         t = i / fps
         act = [f for f in fxs if f.start <= t < f.end]
         if stills is not None and i not in stills:
@@ -2226,9 +2346,9 @@ def main():
         if act:
             c = Ctx(); c.W, c.H, c.t, c.fps = W, H, t, fps
             c.img = frame.astype(np.float32) / 255.0
-            m = masks.get(i)
+            m = cache.mask(i)
             c.m = cv2.resize(m, (W, H), interpolation=cv2.INTER_LINEAR).astype(np.float32) / 255.0 if m is not None else np.zeros((H, W), np.float32)
-            fx_, fy_, fw_ = sm[min(i, len(sm) - 1)]; c.fx, c.fy, c.fw = fx_ * sc, fy_ * sc, max(fw_ * sc, W * 0.05)
+            fx_, fy_, fw_ = sm[min(i, len(sm) - 1)]; c.fx, c.fy, c.fw = float(fx_ * sc), float(fy_ * sc), float(max(fw_ * sc, W * 0.05))   # plain floats keep the pictures in float32
             for f in act:
                 c.lt = t - f.start; EFFECTS[f.name][0](c, f)
             frame = (np.clip(c.img, 0, 1) * 255 + 0.5).astype(np.uint8)
@@ -2237,8 +2357,11 @@ def main():
             cv2.imwrite(out, cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)); print('saved', out)
         else:
             enc.stdin.write(frame.tobytes())
-            if i % int(fps * 5) == 0: print(f'  {t:5.1f}s / {dur:.1f}s', flush=True)
-    if enc: enc.stdin.close(); enc.wait(); print('Done:', dst)
+            if i % int(fps * 5) == 0 and not a.part: print(f'  {t:5.1f}s / {dur:.1f}s', flush=True)
+    if enc:
+        enc.stdin.close(); bad = enc.wait()
+        if bad: sys.exit(f'ffmpeg could not write {dst}')
+        if not a.part: print('Done:', dst)
 
 
 if __name__ == '__main__':

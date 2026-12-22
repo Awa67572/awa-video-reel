@@ -8,8 +8,9 @@ Reads edit.json "broll": [...]. Each entry is one of
   a scrolling screenshot:              {"url": "...", "start": s, "end": e, "skip_top": 0}
   Claude Code being given a prompt:    {"start": s, "end": e, "claude": {"prompt": "...", "extra": "...", "type_at": t}}
 Site recordings run recorder/record.mjs in the installed Chrome (real clicks, scrolls and a visible cursor) at the size of
-the split-screen window, then are sped up or slowed down to fill the b-roll's slot. Screenshots use
-`npx hyperframes capture`. A Claude Code entry runs recorder/claude_session.mjs: a real Claude Code session in a terminal
+the split-screen window, one picture at a time, paced to fill the b-roll's slot exactly. Optional per entry: "hide" (pop-ups
+to keep out of the picture), "scheme" ("light" or "dark"), "zoom" (bigger page text), "live": true (record in real time).
+Screenshots use `npx hyperframes capture`. A Claude Code entry runs recorder/claude_session.mjs: a real Claude Code session in a terminal
 that pastes the prompt, types the "extra" line (the person's own details) from type_at on the video's clock, and presses
 Enter. It never approves anything and stops as Claude starts. recorder/render_cast.mjs replays it at the window's size.
 Writes "video" or "image" plus "label" (and "frame") back into edit.json for hf_build.py.
@@ -28,7 +29,7 @@ sys.path.insert(0, HERE)
 def viewport(job):
     """Recording size that matches the browser window hf_build draws (desktop-width page, same aspect)."""
     from hf_build import Layout, broll_geometry, ffprobe
-    probe = json.load(open(os.path.join(job, 'probe.json')))
+    probe = json.load(open(os.path.join(job, 'probe.json'), encoding='utf-8'))
     src = os.path.join(job, 'stage1_fx.mp4')
     W, H = (ffprobe(src)[:2] if os.path.exists(src) else (probe['width'], probe['height']))
     L = Layout(W, H, probe)
@@ -42,7 +43,7 @@ def viewport(job):
 def view_size(job):
     """Inner size of the b-roll window hf_build draws, in output pixels."""
     from hf_build import Layout, broll_geometry, ffprobe
-    probe = json.load(open(os.path.join(job, 'probe.json')))
+    probe = json.load(open(os.path.join(job, 'probe.json'), encoding='utf-8'))
     src = os.path.join(job, 'stage1_fx.mp4')
     W, H = (ffprobe(src)[:2] if os.path.exists(src) else (probe['width'], probe['height']))
     L = Layout(W, H, probe)
@@ -66,7 +67,7 @@ def claude_broll(b, c, rec, vid, job, fps):
         r = subprocess.run(['node', os.path.join(REC, 'claude_session.mjs'), os.path.join(rec, 'session.json')],
                            capture_output=True, text=True)
         if r.returncode or not os.path.exists(ev_p): sys.exit(f'Claude Code recording failed: {r.stdout[-600:]} {r.stderr[-600:]}')
-    ev = json.load(open(ev_p))
+    ev = json.load(open(ev_p, encoding='utf-8'))
     if ev.get('email_on_screen'): print('WARNING: an email address shows in the Claude Code window. Check the frames before posting.')
     slot = b['end'] - b['start']
     P, S, E, N = ev['paste'], ev['type_start'], ev['type_end'], ev['enter']
@@ -124,8 +125,8 @@ def screenshot(b, u, out, slug):
 def main():
     job = sys.argv[1]
     ep = os.path.join(job, 'edit.json')
-    edit = json.load(open(ep))
-    probe = json.load(open(os.path.join(job, 'probe.json')))
+    edit = json.load(open(ep, encoding='utf-8'))
+    probe = json.load(open(os.path.join(job, 'probe.json'), encoding='utf-8'))
     fps = min(30, round(probe['fps']))
     out = os.path.join(job, 'broll'); os.makedirs(out, exist_ok=True)
     vp = None
@@ -162,17 +163,24 @@ def main():
             if not os.path.exists(vid):
                 vp = vp or viewport(job)
                 script = os.path.join(out, slug + '.json')
-                json.dump({'url': u.geturl(), 'viewport': b.get('viewport', vp), 'steps': b['steps']}, open(script, 'w'), indent=1)
+                slot = b['end'] - b['start']
+                cfg = {'url': u.geturl(), 'viewport': b.get('viewport', vp), 'fps': fps, 'seconds': round(slot, 3), 'steps': b['steps']}
+                cfg.update({k: b[k] for k in ('hide', 'scheme', 'zoom', 'live') if k in b})
+                json.dump(cfg, open(script, 'w', encoding='utf-8'), indent=1)
                 raw = os.path.join(out, slug + '.raw.mp4')
-                r = subprocess.run(['node', os.path.join(HERE, '..', 'recorder', 'record.mjs'), script, raw], capture_output=True, text=True)
+                r = subprocess.run(['node', os.path.join(HERE, '..', 'recorder', 'record.mjs'), script, raw], capture_output=True, text=True, encoding='utf-8')
                 if r.returncode or not os.path.exists(raw): sys.exit(f'recording failed for {u.geturl()}: {r.stderr[-800:]}')
-                d, k = fit(raw, vid, b['end'] - b['start'], fps)
-                print(f'recorded {b["label"]}: {d:.1f}s played at {k:.2f}x')
+                info = json.loads(r.stdout.strip().splitlines()[-1])
+                d, k = fit(raw, vid, slot, fps, None if b.get('live') else 1.0)
+                print(f'recorded {b["label"]}: {d:.1f}s, ended on {info["last_page"]}')
+                if info['pace'] > 2.2: print(f'WARNING: the steps need {info["pace"]:.1f}x the slot, so the end is cut. Use fewer steps, or a longer slot.')
+                elif info['late'] > 3: print(f'WARNING: the last {info["late"] / fps:.1f}s is cut. Shorten a "wait" or "after".')
+                if r.stderr.strip(): print(r.stderr.strip()[-300:])
             b['video'] = rel(vid); b.pop('image', None)
         else:
             b['image'] = rel(screenshot(b, u, out, slug)); b.pop('video', None)
         print('b-roll ready:', b['label'], '->', b.get('video') or b.get('image'))
-    json.dump(edit, open(ep, 'w'), indent=1)
+    json.dump(edit, open(ep, 'w', encoding='utf-8'), indent=1, ensure_ascii=False)
 
 
 if __name__ == '__main__':

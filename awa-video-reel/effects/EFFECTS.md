@@ -1,4 +1,4 @@
-# Effects: 45 starter video effects
+# Effects: 48 video effects
 
 The user is usually not technical. Keep replies short and friendly, do the work for them, and never ask them to run commands themselves.
 
@@ -30,7 +30,7 @@ awa-video-reel's own `scripts/setup.sh` sets this engine up (it builds `effects/
 
 A single effect needs no plan: `.venv/bin/python scripts/fx.py orbit <video> <out.mp4> --start 3 --end 6 --text "..." --opt key=value`.
 
-## The 45 effects
+## The 48 effects
 | # | `fx` name | What it does | Options (all optional) |
 |---|---|---|---|
 | 1 | `noise` | Reels pile up behind your head, one every quarter second | `images` (folder of screenshots or clips), `size` |
@@ -78,6 +78,11 @@ A single effect needs no plan: `.venv/bin/python scripts/fx.py orbit <video> <ou
 | 43 | `over-the-shoulder-zoom` | The camera pushes into one top corner and a see-through liquid glass graph pops beside your head (line climbs, number counts up), pulls back, then the other corner with a second, related bar graph. Your head stays in front | `text` (two labels with `\|`), `to` (two numbers with `\|`, e.g. `197K\|672K`), `zoom` (default 2.0) |
 | 44 | `messages` | iMessage notifications pop in one after another, creamy glass with a soft glow, stacking up above the bottom of the frame | `text` (messages with `\|`), `title` (default Messages), `y` |
 | 45 | `place-in-grid` | You shrink into the centre tile of your 3x3 profile grid on frosted glass, then 8 reels pop in around you, one per frame, with Instagram view counts on every tile | `images` (folder of your reels or covers), `views` (9 counts with `\|`, the 9th is yours) |
+| 46 | `black-hole` | The room falls into a burning black hole behind you. Its ring passes in front of your chest, never your face | `color` (the fire), `push`, `enter=none` / `exit=none` (no flash in or out) |
+| 47 | `clone-tunnel` | The camera pulls back into a neon tunnel, you in a glowing frame, with moving copies of you flying past, each a beat behind the last | `count` (default 23), `back` (how far it pulls back, default 0.82, `1` for not at all) |
+| 48 | `glass-break` | The room behind you cracks with fire in the gaps, then bursts like glass past the camera, and the black hole is behind it | `burst` (video seconds, on the word it should hit), `color`, `exit=none` |
+
+46 to 48 need a graphics card (`moderngl`). Without one they use the `spotlight` look instead.
 
 **Named looks** (same effect, a fancier look; they don't add to the count):
 - `glitter-spotlight` = `spotlight` with `look=sparkle`: the room goes dark, golden rays burst from behind your head, a big gold word with a shine sweep, twinkling sparkles and a glow around you. `text` (the word), `color`, `push`.

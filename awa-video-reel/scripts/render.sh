@@ -5,7 +5,7 @@
 #   fx.json     {"effects": [...]}            effects skill plan (may be empty)
 #   edit.json   {"captions": {...}, "cards": [...]}   see hf_build.py
 #   cards.json  {"intro": {...} | null, "end": {...} | null}   Remotion props (text only; size and fps are filled in here)
-# Output: <job_dir>/final.mp4, copied to Downloads as <video-name>_edited.mp4.
+# Output: <job_dir>/final.mp4, copied to Downloads (or $EDIT_REEL_OUT) as <video-name>_edited.mp4, plus check sheets in <job_dir>/look/.
 set -euo pipefail
 JOB="$(cd "$1" && pwd)"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -13,7 +13,7 @@ SKILL="$(cd "$(dirname "$0")/.." && pwd)"
 FX="$SKILL/effects"; [ -d "$FX/scripts" ] || FX="$HOME/.claude/skills/effects"   # bundled engine, else a separate install
 PY="$FX/.venv/Scripts/python.exe"; [ -x "$PY" ] || PY="$FX/.venv/bin/python"
 HF="npx -y hyperframes@0.8.222"
-j() { "$PY" -c "import json,sys; d=json.load(open(sys.argv[1])); print(eval(sys.argv[2]))" "$@"; }
+j() { "$PY" -X utf8 -c "import json,sys; d=json.load(open(sys.argv[1])); print(eval(sys.argv[2]))" "$@"; }
 
 SRC=$(j "$JOB/probe.json" "d['path']")
 NAME=$(basename "${SRC%.*}")
@@ -25,7 +25,7 @@ if [ "${SKIP_FX:-0}" = 1 ] && [ -f "$JOB/stage1_fx.mp4" ]; then
   echo "== reusing stage1_fx.mp4"
 elif [ "$(j "$JOB/fx.json" "len(d.get('effects', d) if isinstance(d, dict) else d)")" -gt 0 ]; then
   echo "== effects"
-  "$PY" -I "$FX/scripts/fx.py" --width 1080 --plan "$JOB/fx.json" "$SRC" "$JOB/stage1_fx.mp4"
+  FX_FAST=1 "$PY" -X utf8 -I "$FX/scripts/fx.py" --width 1080 --plan "$JOB/fx.json" "$SRC" "$JOB/stage1_fx.mp4"
 else
   echo "== no effects, resizing"
   ffmpeg -v error -y -i "$SRC" -vf "scale='if(lt(iw,ih),1080,-2)':'if(lt(iw,ih),-2,1080)',fps=$FPS" \
@@ -48,16 +48,16 @@ fi
 # 2. website b-roll (only when the plan has some, which means the person asked for it), then HyperFrames captions and cards
 if [ "$(j "$JOB/edit.json" "len([b for b in d.get('broll', []) if not (b.get('image') or b.get('video'))])")" -gt 0 ]; then
   echo "== capturing b-roll"
-  "$PY" -I "$HERE/broll.py" "$JOB"
+  "$PY" -X utf8 -I "$HERE/broll.py" "$JOB"
 fi
 # SKIP_HF=1 reuses stage2_overlay.mp4 when only cards.json (intro/end cards) or the music and sound changed
 if [ "${SKIP_HF:-0}" = 1 ] && [ -f "$JOB/stage2_overlay.mp4" ] && [ -f "$JOB/hf/cues.json" ]; then
   echo "== reusing stage2_overlay.mp4"
 else
   echo "== captions and cards"
-  "$PY" -I "$HERE/hf_build.py" "$JOB/hf" "$FOOTAGE" "$JOB/words.json" "$JOB/edit.json" "$JOB/probe.json"
+  "$PY" -X utf8 -I "$HERE/hf_build.py" "$JOB/hf" "$FOOTAGE" "$JOB/words.json" "$JOB/edit.json" "$JOB/probe.json"
   $HF check "$JOB/hf" --json > "$JOB/hf_check.json" 2>/dev/null || true
-  "$PY" -c "import json,sys; c=json.load(open(sys.argv[1])); l=c.get('lint',{}); sys.exit(0 if l.get('errorCount',0)==0 else 'HyperFrames check found errors, see hf_check.json')" "$JOB/hf_check.json"
+  "$PY" -X utf8 -c "import json,sys; c=json.load(open(sys.argv[1])); l=c.get('lint',{}); sys.exit(0 if l.get('errorCount',0)==0 else 'HyperFrames check found errors, see hf_check.json')" "$JOB/hf_check.json"
   # one retry: the renderer occasionally fails while closing its browser
   $HF render "$JOB/hf" -o "$JOB/stage2_overlay.mp4" --fps "$FPS" --quiet || $HF render "$JOB/hf" -o "$JOB/stage2_overlay.mp4" --fps "$FPS" --quiet
 fi
@@ -66,7 +66,7 @@ fi
 PARTS=()
 card() {  # card <IntroCard|EndCard> <key> <out>
   local props
-  props=$("$PY" -c "
+  props=$("$PY" -X utf8 -c "
 import json,sys
 c=json.load(open(sys.argv[1])).get(sys.argv[2])
 accent=json.load(open(sys.argv[6])).get('theme',{}).get('accent')
@@ -97,10 +97,18 @@ ffmpeg -v error -y "${ARGS[@]}" -filter_complex "$FILT" -map "[v]" -map "[a]" \
 echo "== mixing sound"
 INTRO=0; [ -f "$JOB/intro.mp4" ] && [[ " ${PARTS[*]} " == *" $JOB/intro.mp4 "* ]] && \
   INTRO=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$JOB/intro.mp4")
-"$PY" -I "$HERE/mix.py" "$JOB" "$JOB/joined.mp4" "$INTRO"
+"$PY" -X utf8 -I "$HERE/mix.py" "$JOB" "$JOB/joined.mp4" "$INTRO"
 
-DL="${USERPROFILE:-$HOME}/Downloads"
-cp "$JOB/final.mp4" "$DL/${NAME}_edited.mp4"
-cp "$JOB/final_nomusic.mp4" "$DL/${NAME}_edited_nomusic.mp4"
+# never write over an older video: the next free name is used (_edited, _edited-2, _edited-3 ...)
+DL="${EDIT_REEL_OUT:-${USERPROFILE:-$HOME}/Downloads}"; mkdir -p "$DL"
+OUT="${NAME}_edited"; N=2
+while [ -e "$DL/$OUT.mp4" ] && ! cmp -s "$DL/$OUT.mp4" "$JOB/delivered.mp4"; do OUT="${NAME}_edited-$N"; N=$((N + 1)); done
+cp "$JOB/final.mp4" "$DL/$OUT.mp4"
+cp "$JOB/final_nomusic.mp4" "$DL/${OUT}_nomusic.mp4"
+cp "$JOB/final.mp4" "$JOB/delivered.mp4"   # a re-render of this same job replaces its own file
+
+# 6. three moments of every change, on sheets to look at, plus a health check
+echo "== sheets to look at"
+"$PY" -X utf8 -I "$HERE/look.py" "$JOB"
 [ -f "$JOB/MUSIC-CREDIT.txt" ] && echo "Music credit to add to the caption: $(cat "$JOB/MUSIC-CREDIT.txt")"
-echo "Done: $DL/${NAME}_edited.mp4 (and ${NAME}_edited_nomusic.mp4)"
+echo "Done: $DL/$OUT.mp4 (and ${OUT}_nomusic.mp4)"

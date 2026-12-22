@@ -25,7 +25,8 @@ for n in ('lean-in', 'slow-push', 'locked-on', 'over-the-shoulder-zoom', 'phone-
 for n in ('uninstall', 'dot-reveal', 'rabbit-hole'): FX_SOUND[n] = ('glitch-3', 0.0, 0.4)
 FX_SOUND.update({'messages': ('notification', 0.13, 0.3), 'comment-box': ('typing', 0.3, 0.3), 'tap': ('click', 0.6, 0.45),
                  'shortcut-rain': ('typing', 0.0, 0.3), 'scribble': ('sparkle', 0.1, 0.3), 'countdown-flip': ('click', 0.0, 0.4),
-                 'pause-point': ('pop', 0.0, 0.35)})
+                 'pause-point': ('pop', 0.0, 0.35), 'black-hole': ('impact-bass-1', 0.2, 0.55),
+                 'clone-tunnel': ('whoosh-cinematic', 0.0, 0.5)})
 CARD_SOUND = {'card': ('whoosh-short', -0.05, 0.28), 'item': ('pop', 0.0, 0.24), 'broll': ('whoosh', -0.1, 0.38),
               'camera': ('whoosh-short', -0.04, 0.22)}
 
@@ -41,7 +42,7 @@ def peak_db(path):
 def analyze(path):
     """Integrated loudness, and where the track's energy first arrives (skips slow intros). Cached per file."""
     cache_p = os.path.join(MUSIC, '.analysis.json')
-    cache = json.load(open(cache_p)) if os.path.exists(cache_p) else {}
+    cache = json.load(open(cache_p, encoding='utf-8')) if os.path.exists(cache_p) else {}
     key = f'{os.path.basename(path)}:{os.path.getsize(path)}'
     if key not in cache:
         err = run(['ffmpeg', '-i', path, '-af', 'ebur128=metadata=1,ametadata=print:key=lavfi.r128.S', '-f', 'null', '-']).stderr
@@ -63,23 +64,26 @@ def duration(path):
 
 
 def sound_cues(job, intro, main_dur):
-    edit = json.load(open(os.path.join(job, 'edit.json')))
+    edit = json.load(open(os.path.join(job, 'edit.json'), encoding='utf-8'))
     snd = edit.get('sound', {})
     level = float(snd.get('level', 1.0))
     cues = []
     if snd.get('auto', True):
-        fx = json.load(open(os.path.join(job, 'fx.json')))
+        fx = json.load(open(os.path.join(job, 'fx.json'), encoding='utf-8'))
         for e in (fx.get('effects', fx) if isinstance(fx, dict) else fx):
             name = {'glitter-spotlight': 'spotlight', 'glitter': 'spotlight'}.get(e['fx'], e['fx'])
             if name in FX_SOUND:
                 s, dt, v = FX_SOUND[name]; cues.append((e['start'] + dt, s, v))
             if name in ('apple-toggles', 'todo') and e.get('ticks'):
                 cues += [(float(t), 'click', 0.4) for t in str(e['ticks']).split('|')]
+            if name == 'glass-break':        # the cracks tick, then the hit lands as the glass bursts
+                d = e['end'] - e['start']; bu = float(e.get('burst') or e['start'] + min(0.9, d * 0.3))
+                cues += [(bu - 0.45, 'glitch-1', 0.3), (bu, 'impact-bass-1', 0.65), (bu + 0.14, 'sparkle', 0.3)]
             if name == 'countdown-flip':
                 n = int(e.get('from', 3)); seg = (e['end'] - e['start']) / n
                 cues += [(e['start'] + i * seg, 'click', 0.4) for i in range(1, n)]
         cp = os.path.join(job, 'hf', 'cues.json')
-        for c in (json.load(open(cp)) if os.path.exists(cp) else []):
+        for c in (json.load(open(cp, encoding='utf-8')) if os.path.exists(cp) else []):
             s, dt, v = CARD_SOUND[c['kind']]; cues.append((c['t'] + dt, s, v))
             if edit.get('style') == 'cinematic' and c['kind'] == 'broll':   # big scene changes land on a low hit
                 cues.append((c['t'] + 0.02, 'impact-bass-2', 0.3))
@@ -106,7 +110,7 @@ def sound_cues(job, intro, main_dur):
 
 def pick_music(job, cfg, total):
     if cfg.get('off'): return None
-    lib = json.load(open(os.path.join(MUSIC, 'library.json'))) if os.path.exists(os.path.join(MUSIC, 'library.json')) else []
+    lib = json.load(open(os.path.join(MUSIC, 'library.json'), encoding='utf-8')) if os.path.exists(os.path.join(MUSIC, 'library.json')) else []
     known = {t['file'] for t in lib}
     for f in sorted(os.listdir(MUSIC)) if os.path.isdir(MUSIC) else []:   # tracks the person dropped in themselves
         if f.lower().endswith(('.mp3', '.wav', '.m4a', '.ogg', '.flac')) and f not in known:
@@ -168,16 +172,18 @@ def main():
     job, joined, intro = sys.argv[1], sys.argv[2], float(sys.argv[3])
     total = duration(joined)
     main_dur = duration(os.path.join(job, 'stage2_overlay.mp4'))
-    edit = json.load(open(os.path.join(job, 'edit.json')))
+    edit = json.load(open(os.path.join(job, 'edit.json'), encoding='utf-8'))
     cues = sound_cues(job, intro, main_dur)
     track = pick_music(job, edit.get('music', {}), total)
     if track: track = dict(track, volume=edit.get('music', {}).get('volume', 1.0))
     mix(job, joined, os.path.join(job, 'final.mp4'), cues, track, intro, total)
     mix(job, joined, os.path.join(job, 'final_nomusic.mp4'), cues, None, intro, total)
     credits = ''
+    cp = os.path.join(job, 'MUSIC-CREDIT.txt')
+    if os.path.exists(cp): os.remove(cp)          # left over from an earlier track
     if track and track.get('license') not in ('cc0', 'own', 'pixabay'):
         credits = track.get('credit') or f"Music: {track['title']} by {track.get('creator', '?')} ({track.get('license', '').upper()})"
-        open(os.path.join(job, 'MUSIC-CREDIT.txt'), 'w', encoding='utf-8').write(credits + '\n')
+        open(cp, 'w', encoding='utf-8').write(credits + '\n')
     print(json.dumps({'sounds': len(cues), 'music': track and track['title'], 'license': track and track.get('license'),
                       'credit_needed': credits or None, 'duration': round(total, 2)}))
 

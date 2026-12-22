@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # First step of an awa-video-reel job: check the tools, look at the video and transcribe it.
-#   bash prepare.sh <video>
+#   bash prepare.sh <video> [language]     language: fr, es, pt ... or auto. Leave it out for English.
 # Creates a job folder with probe.json and words.json, and prints the transcript and the folder.
 # Jobs live in a work folder so Downloads only gets finished files: $EDIT_REEL_JOBS, else the path in the skill's
 # jobs-folder.txt (a local setting, not shipped), else ~/Videos/awa-video-reel. Each job is <work folder>/<video-name>/.
@@ -17,9 +17,9 @@ WS="${EDIT_REEL_JOBS:-}"
 JOB="$WS/$(basename "${SRC%.*}")"
 mkdir -p "$JOB"
 
-"$PY" -I "$HERE/probe.py" "$SRC" "$JOB/probe.json" 2> /dev/null
+"$PY" -X utf8 -I "$HERE/probe.py" "$SRC" "$JOB/probe.json" 2> /dev/null
 # words.py writes <video>.words.json next to the video; small.en is accurate enough for captions
-WHISPER_MODEL="${WHISPER_MODEL:-small.en}" "$PY" -I "$FX/scripts/words.py" "$SRC" > "$JOB/words.txt"
+WHISPER_LANG="${2:-${WHISPER_LANG:-}}" WHISPER_MODEL="${WHISPER_MODEL:-small.en}" "$PY" -X utf8 -I "$FX/scripts/words.py" "$SRC" > "$JOB/words.txt"
 mv "${SRC%.*}.words.json" "$JOB/words.json"
 cat "$JOB/words.txt"
 echo "JOB=$JOB"

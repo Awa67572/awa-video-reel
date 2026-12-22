@@ -15,7 +15,8 @@ edit.json (written by Claude from the transcript, see SKILL.md):
   ],
   "broll": [{"start": 14.0, "end": 19.0, "image": "broll/site.png", "label": "example.com"}]
 }
-Card "pos" may be auto (default), top, zone, bottom, left, right or center. "broll" is only there when the person asked
+Card "pos" may be auto (default), top, zone, bottom, left, right or center, and "y" (a fraction of the frame height, on a card or
+on "captions") sets the exact height. "broll" is only there when the person asked
 for b-roll; broll.py fills in "video" or "image". During a b-roll the speaker moves to one half and the site scrolls in the
 other. A b-roll with "frame": "window" (Claude Code, a result video) gets a plain window bar with its label as the title.
 Back-to-back b-rolls (under 0.6 s apart) keep the speaker where they are between them.
@@ -99,6 +100,23 @@ class Layout:
 
 
 # ---------- captions ----------
+WEAK = set('a an the to of and or in on at for with my your our his her their is are was be it that this i we you if so but from by as'.split())
+
+
+def split_phrase(ws, most):
+    """Cut one phrase into caption lines of up to `most` words that read well: even lengths, no lone word flashing by,
+    and no line left hanging on a small word like "the" or "to"."""
+    n = len(ws); best = [(0.0, [])] + [None] * n
+    for j in range(1, n + 1):
+        for i in range(max(0, j - most), j):
+            line = ws[i:j]; k = j - i; text = ' '.join(w['w'] for w in line)
+            cost = 0.5 * abs(k - 3) + max(0, len(text) - 24) * 0.3 + (0.6 if j < n else 0)
+            if k == 1 and n > 1: cost += 1.5 if line[0]['e'] - line[0]['s'] > 0.45 else 3
+            if j < n and norm(line[-1]['w']) in WEAK: cost += 1.6
+            if best[i] is not None and (best[j] is None or best[i][0] + cost < best[j][0]): best[j] = (best[i][0] + cost, best[i][1] + [line])
+    return best[n][1]
+
+
 def caption_groups(words, max_words=4, gap=0.15):
     toks = []
     for w in words:
@@ -112,9 +130,8 @@ def caption_groups(words, max_words=4, gap=0.15):
         cur.append(w)
         nxt = toks[i + 1] if i + 1 < len(toks) else None
         end_sentence = w['w'][-1] in '.?!'
-        if (not nxt or end_sentence or len(cur) >= max_words or nxt['s'] - w['e'] >= gap
-                or (w['w'][-1] == ',' and len(cur) >= 2)):
-            groups.append(cur); cur = []
+        if not nxt or end_sentence or nxt['s'] - w['e'] >= gap or (w['w'][-1] == ',' and len(cur) >= 2):
+            groups += split_phrase(cur, max_words); cur = []
     return groups
 
 
@@ -141,7 +158,17 @@ def fit_size(text, max_w, base, minimum, weight=900):
     return int(size)
 
 
-def build_captions(L, T, words, cfg, dur, brolls=()):
+def same_words(g, s, e, cards):
+    """True when a card on screen already shows most of this line, so the caption would only say it twice."""
+    line = {norm(w['w']) for w in g} - WEAK - {''}
+    for c in cards:
+        if min(e, float(c['end'])) - max(s, float(c['start'])) < 0.6 * (e - s): continue
+        shown = ' '.join([str(c.get(k) or '') for k in ('text', 'title', 'sub', 'value', 'label', 'name', 'role')] + [str(i) for i in c.get('items') or []])
+        if line and len(line & {norm(w) for w in shown.split()}) >= 0.6 * len(line): return True
+    return False
+
+
+def build_captions(L, T, words, cfg, dur, brolls=(), cards=()):
     hl = {norm(h) for h in cfg.get('highlight', [])}
     off = cfg.get('off', [])
     groups = caption_groups(words)
@@ -151,10 +178,9 @@ def build_captions(L, T, words, cfg, dur, brolls=()):
     for gi, g in enumerate(groups):
         s = max(0.1 if gi == 0 else 0.0, g[0]['s'] - 0.05)
         e = g[-1]['e'] + 0.12
-        if gi + 1 < len(groups): e = min(e, groups[gi + 1][0]['s'] - 0.02)
-        e = min(e, dur - 0.05)
-        if e - s < 0.2: e = s + 0.2
-        if any(not (e <= a or s >= b) for a, b in off): continue
+        e = min(max(e, s + 0.2), dur - 0.05)
+        if gi + 1 < len(groups): e = min(e, groups[gi + 1][0]['s'] - 0.05)   # gone before the next one comes in, so two never show at once
+        if e - s < 0.12 or any(not (e <= a or s >= b) for a, b in off) or same_words(g, s, e, cards): continue
         texts = [clean(w['w']) for w in g]
         size = fit_size(' '.join(texts).upper(), max_w, base, 42 * L.u)
         spans = []
@@ -208,6 +234,7 @@ def card_box(L, c, h_frac):
     else:
         a, b = L.zone()
         y = H * (a + max(0, (b - a - h_frac) / 2))
+    if 'y' in c: y = H * float(c['y'])          # exact height, as a fraction of the frame
     return x, y, w
 
 
@@ -226,7 +253,7 @@ def build_card(L, T, c, cid):
     CUES.append((c['start'], 'card', t))
     pad = 30 * u
     if t == 'title':
-        maxw = (L.W * (0.38 if L.landscape else 0.86)) - 2 * pad
+        maxw = (L.W * (0.38 if L.landscape else 0.86)) - 2.7 * pad      # the box has 1.3 pads each side
         size = fit_size(c['text'], maxw, 84 * u, 56 * u, 800) if len(c['text']) < 26 else 64 * u
         x, y, w = card_box(L, c, 0.14 if L.portrait else 0.2)
         body = (f'<div class="t-title" style="font-size:{size:.0f}px">'
@@ -273,7 +300,7 @@ def build_card(L, T, c, cid):
     style = f"""
     #{cid} {{ position: absolute; inset: 0; }}
     #{cid} .wrap {{ position: absolute; left: {x:.0f}px; top: {y:.0f}px; {wcss} }}
-    #{cid} .box {{ {box} box-shadow: 0 {12 * u:.0f}px {40 * u:.0f}px rgba(0, 0, 0, 0.3); font-family: "Inter", sans-serif; }}
+    #{cid} .box {{ {box} text-wrap: balance; box-shadow: 0 {12 * u:.0f}px {40 * u:.0f}px rgba(0, 0, 0, 0.3); font-family: "Inter", sans-serif; }}
     #{cid} .t-title {{ font-weight: 800; line-height: 1.1; color: #fff; letter-spacing: -0.01em; }}
     """
     markup = (f'<div id="{cid}-clip" class="clip wrap" data-start="0" data-duration="{d:.2f}">'
@@ -344,7 +371,7 @@ def build_broll(L, T, b, cid, proj, cinematic=False):
       font-size: {28 * u:.0f}px; font-weight: 600; pointer-events: none; }}
     #{cid} .bar {{ height: {bar:.0f}px; background: #1C1C1F; display: flex; align-items: center; padding: 0 {20 * u:.0f}px; gap: {14 * u:.0f}px; }}
     #{cid} .url {{ flex: 1; height: {46 * u:.0f}px; border-radius: {23 * u:.0f}px; background: #2C2C30; color: #E4E4E8; font-family: "Inter", sans-serif;
-      font-size: {28 * u:.0f}px; display: flex; align-items: center; padding: 0 {18 * u:.0f}px; white-space: nowrap; overflow: hidden; }}
+      font-size: {28 * u:.0f}px; display: flex; align-items: center; justify-content: center; padding: 0 {18 * u:.0f}px; white-space: nowrap; overflow: hidden; }}
     #{cid} .view {{ position: relative; width: {vw:.0f}px; height: {vh:.0f}px; overflow: hidden; }}
     #{cid} .view img {{ position: absolute; left: 0; top: 0; width: {vw:.0f}px; height: auto; }}
     """
@@ -375,9 +402,10 @@ def scene(cid, L, style, markup, js):
 def main():
     proj, video, words_p, edit_p, probe_p = sys.argv[1:6]
     W, H, fps, dur = ffprobe(video)
-    L = Layout(W, H, json.load(open(probe_p)))
-    words = json.load(open(words_p))
-    edit = json.load(open(edit_p))
+    L = Layout(W, H, json.load(open(probe_p, encoding='utf-8')))
+    words = json.load(open(words_p, encoding='utf-8'))
+    edit = json.load(open(edit_p, encoding='utf-8'))
+    if 'y' in (edit.get('captions') or {}): L.cap_y = float(edit['captions']['y'])   # exact caption height, e.g. 0.74
     T = Theme(edit.get('theme'))
     base = os.path.dirname(os.path.abspath(edit_p))
     os.makedirs(os.path.join(proj, 'compositions'), exist_ok=True)
@@ -428,7 +456,7 @@ def main():
     origin = f'{L.face[0] * 100:.1f}% {L.face[3] * 100:.1f}%' if L.face else '50% 45%'
     cap = edit.get('captions', {'on': True})
     if cap.get('on', True) and words:
-        open(os.path.join(proj, 'compositions', 'captions.html'), 'w', encoding='utf-8').write(build_captions(L, T, words, cap, dur, edit.get("broll", [])))
+        open(os.path.join(proj, 'compositions', 'captions.html'), 'w', encoding='utf-8').write(build_captions(L, T, words, cap, dur, edit.get("broll", []), edit.get("cards", [])))
         hosts.append(f'<div id="captions" data-composition-id="captions" data-composition-src="compositions/captions.html" '
                      f'data-start="0" data-duration="{dur:.2f}" data-track-index="1" data-track-kind="captions" '
                      f'data-width="{W}" data-height="{H}" style="z-index:50"></div>')

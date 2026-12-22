@@ -9,6 +9,7 @@ import fs from 'fs';
 import path from 'path';
 import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
+import { CHROME } from './chrome.mjs';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(path.join(HERE, 'package.json'));
 const puppeteer = require('puppeteer-core');
@@ -28,8 +29,6 @@ const zoomAt = t => { let z = 1; for (const [o0, o1, z0, z1] of zooms) { if (t >
 const xtermDir = path.join(path.dirname(require.resolve('@xterm/xterm/package.json')));
 const css = fs.readFileSync(path.join(xtermDir, 'css', 'xterm.css'), 'utf8');
 const js = fs.readFileSync(path.join(xtermDir, 'lib', 'xterm.js'), 'utf8');
-const CHROME = process.platform === 'win32' ? 'C:/Program Files/Google/Chrome/Application/chrome.exe'
-  : '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const browser = await puppeteer.launch({ executablePath: CHROME, headless: true });
 const page = await browser.newPage();
 await page.setViewport({ width: w, height: h, deviceScaleFactor: 1 });

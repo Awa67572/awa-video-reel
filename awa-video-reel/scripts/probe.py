@@ -2,7 +2,8 @@
 
 usage: python probe.py <video> [out.json]
 Prints JSON. "face" is the median face box over 12 sampled frames as fractions of the frame (cx, cy, w),
-or null when no face shows in at least 3 of them. "shape" is portrait, tall (4:5), square or landscape.
+or null when no face shows in at least 3 of them, or it's tiny (a picture on a website, someone far away). "shape" is portrait, tall (4:5), square or landscape.
+The 12 pictures are also saved on one sheet, first-look.png, next to out.json: look at it before planning.
 """
 import json, os, subprocess, sys
 import numpy as np
@@ -36,11 +37,13 @@ def main():
     H, W = full.shape[:2]
     r = W / H
     shape = 'portrait' if r < 0.7 else 'tall' if r < 0.9 else 'square' if r <= 1.1 else 'landscape'
-    fd = None; boxes = []
+    fd = None; boxes = []; looks = []
     for k in range(12):
-        im = frame_at(src, dur * (k + 0.5) / 12)
+        t = dur * (k + 0.5) / 12; im = frame_at(src, t)
         if im is None: continue
-        h, w = im.shape[:2]
+        h, w = im.shape[:2]; tw = 300 if r < 1.2 else 460; s = cv2.resize(im, (tw, int(tw * h / w)), interpolation=cv2.INTER_AREA)
+        for col, th in ((0, 5), (255, 2)): cv2.putText(s, f'{t:.1f}s', (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (col, col, col), th, cv2.LINE_AA)
+        looks.append(cv2.copyMakeBorder(s, 3, 3, 3, 3, cv2.BORDER_CONSTANT, value=(60, 60, 60)))
         if fd is None: fd = cv2.FaceDetectorYN.create(os.path.join(FX, 'models', 'yunet.onnx'), '', (w, h), 0.6, 0.3, 20)
         fd.setInputSize((w, h))
         _, f = fd.detect(im)
@@ -48,11 +51,17 @@ def main():
             b = max(f, key=lambda b: b[2] * b[3] * b[-1])
             boxes.append(((b[0] + b[2] / 2) / w, (b[1] + b[3] / 2) / h, b[2] / w))
     face = [round(float(v), 3) for v in np.median(np.array(boxes), axis=0)] if len(boxes) >= 3 else None
+    small = face is not None and face[2] < 0.08 * min(1, H / W)   # a face in a thumbnail or far away: nothing to build effects on
     out = {'path': os.path.abspath(src), 'width': W, 'height': H, 'shape': shape, 'duration': round(dur, 2),
-           'fps': round(fps, 3), 'audio': audio, 'person': face is not None, 'face': face,
+           'fps': round(fps, 3), 'audio': audio, 'person': face is not None and not small, 'face': None if small else face,
            'face_frames': f'{len(boxes)}/12', 'too_long': dur > MAX_SECONDS + 0.5}
     s = json.dumps(out, indent=1)
-    if len(sys.argv) > 2: open(sys.argv[2], 'w').write(s)
+    if len(sys.argv) > 2:
+        open(sys.argv[2], 'w', encoding='utf-8').write(s)
+        n = 6 if r < 1.2 else 4; looks += [np.zeros_like(looks[0])] * (-len(looks) % n) if looks else []
+        if looks:
+            png = cv2.imencode('.png', np.vstack([np.hstack(looks[i:i + n]) for i in range(0, len(looks), n)]))[1]
+            open(os.path.join(os.path.dirname(os.path.abspath(sys.argv[2])), 'first-look.png'), 'wb').write(png.tobytes())
     print(s)
 
 

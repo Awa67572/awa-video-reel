@@ -2,3 +2,5 @@ numpy
 opencv-python
 pillow
 mediapipe
+# moderngl is added by scripts/setup.sh. It draws black-hole, clone-tunnel and glass-break on the graphics card.
+# It is optional: without it those three use a simpler look, and everything else works the same.
