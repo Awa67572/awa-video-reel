@@ -305,7 +305,7 @@ def fx_backdrop_word(c, e):
     word = e.o.get('text', 'CLAUDE')
     im = cached(e, 'w', lambda: fit_text(word, c.W * 0.94, e.o.get('font', 'bold'), fill=rgb(e.o.get('color'), CREAM), shadow=10))
     k = ease_back(c.lt / 0.42)
-    y_end = c.fy - c.fw * 1.05
+    y_end = max(c.fy - c.fw * 1.05, im.height * 0.5 + c.H * 0.02)      # a head near the top must not push the word out
     y = -im.height + (y_end + im.height) * k
     place(c, im, c.W / 2 * 0.6 + c.fx * 0.4, y, alpha=clamp((e.d - c.lt) / 0.2), behind=True)
 
@@ -331,7 +331,7 @@ def fx_spotlight(c, e):
         word = e.o['text']; col = rgb(e.o.get('color'), PEACH)
         im = cached(e, 'w', lambda: fit_text(word, c.W * 0.9, e.o.get('font', 'serif'), fill=col, glow=(col, 26)))
         c.img *= f[..., None]
-        place(c, im, c.W / 2, c.fy - c.fw * 1.1, alpha=k, behind=True)
+        place(c, im, c.W / 2, max(c.fy - c.fw * 1.1, im.height * 0.5 + c.H * 0.02), alpha=k, behind=True)
     else:
         c.img *= f[..., None]
 

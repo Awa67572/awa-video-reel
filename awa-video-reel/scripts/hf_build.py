@@ -16,7 +16,7 @@ edit.json (written by Claude from the transcript, see SKILL.md):
   "broll": [{"start": 14.0, "end": 19.0, "image": "broll/site.png", "label": "example.com"}]
 }
 Card "pos" may be auto (default), top, zone, bottom, left, right or center, and "y" (a fraction of the frame height, on a card or
-on "captions") sets the exact height. "broll" is only there when the person asked
+on "captions") sets the exact height; "box" on "captions" puts them in a dark box (default: only when nobody is on camera). "broll" is only there when the person asked
 for b-roll; broll.py fills in "video" or "image". During a b-roll the speaker moves to one half and the site scrolls in the
 other. A b-roll with "frame": "window" (Claude Code, a result video) gets a plain window bar with its label as the title.
 Back-to-back b-rolls (under 0.6 s apart) keep the speaker where they are between them.
@@ -74,6 +74,7 @@ class Layout:
         face = probe.get('face')
         if face:
             cx, cy, fw = face
+            self.face_w = fw
             fh = fw * W * 1.25 / H                       # face height as a fraction of H
             self.face = (cx, cy - fh * 0.7, cy + fh * 0.95, cy)  # centre x, top, chin, centre y (fractions)
         else:
@@ -97,6 +98,18 @@ class Layout:
         """Landscape: the half away from the face."""
         if not self.face: return 'center'
         return 'right' if self.face[0] < 0.5 else 'left'
+
+    def side_box(self, side):
+        """Landscape: x and width (fractions) of a card on that side, narrower when the face fills the frame."""
+        x, w = (0.58 if side == 'right' else 0.04), 0.38
+        if side == 'center': return 0.31, w
+        if self.face:
+            half = self.face_w * 0.56 + 0.015
+            free = 1 - (self.face[0] + half) if side == 'right' else self.face[0] - half
+            if free - 0.025 < w:
+                w = max(0.24, free - 0.025)
+                x = 1 - 0.025 - w if side == 'right' else 0.025
+        return x, w
 
 
 # ---------- captions ----------
@@ -201,13 +214,15 @@ def build_captions(L, T, words, cfg, dur, brolls=(), cards=()):
         js.append(f'tl.to("#cap-box", {{x: 0, y: 0, duration: 0.5, ease: "power3.inOut"}}, {b["end"] - 0.45:.2f});')
     divs = ['<div id="cap-box" style="position:absolute;inset:0">'] + divs + ['</div>']
     top = L.cap_y * L.H
+    boxed = cfg.get('box', L.face is None)      # nobody on camera is usually a screen recording: white words need a dark box on a white page
+    look = (f'background: {DARK}; border-radius: {16 * L.u:.0f}px;' if boxed else
+            f'text-shadow: 0 {3 * L.u:.0f}px 0 rgba(0, 0, 0, 0.55), 0 0 {16 * L.u:.0f}px rgba(0, 0, 0, 0.5); '
+            f'-webkit-text-stroke: {2 * L.u:.1f}px rgba(0, 0, 0, 0.55); paint-order: stroke fill;')
     style = f"""
     #captions {{ position: absolute; inset: 0; }}
     #captions .cap {{ position: absolute; left: 0; width: 100%; top: {top:.0f}px; text-align: center; overflow: visible;
       font-family: "Inter", sans-serif; font-weight: 900; line-height: 1.2; color: #fff; text-transform: uppercase; }}
-    #captions .cap-in {{ display: inline-block; padding: {8 * L.u:.0f}px {18 * L.u:.0f}px;
-      text-shadow: 0 {3 * L.u:.0f}px 0 rgba(0, 0, 0, 0.55), 0 0 {16 * L.u:.0f}px rgba(0, 0, 0, 0.5);
-      -webkit-text-stroke: {2 * L.u:.1f}px rgba(0, 0, 0, 0.55); paint-order: stroke fill; }}
+    #captions .cap-in {{ display: inline-block; padding: {8 * L.u:.0f}px {18 * L.u:.0f}px; {look} }}
     #captions .hl {{ background: {T.accent}; color: {T.on_accent}; padding: 0 {10 * L.u:.0f}px; border-radius: {10 * L.u:.0f}px;
       text-shadow: none; -webkit-text-stroke: 0; }}
     """
@@ -221,9 +236,7 @@ def card_box(L, c, h_frac):
     W, H = L.W, L.H
     if L.landscape and pos in ('auto', 'left', 'right'):
         side = L.side() if pos == 'auto' else pos
-        w = W * 0.38
-        x = W * 0.58 if side == 'right' else W * 0.04
-        if side == 'center': x = (W - w) / 2
+        x, w = (v * W for v in L.side_box(side))
         y = H * (0.12 if c['type'] == 'title' else 0.5 - h_frac / 2)
         return x, y, w
     w = W * (0.86 if not L.landscape else 0.5)
@@ -253,9 +266,9 @@ def build_card(L, T, c, cid):
     CUES.append((c['start'], 'card', t))
     pad = 30 * u
     if t == 'title':
-        maxw = (L.W * (0.38 if L.landscape else 0.86)) - 2.7 * pad      # the box has 1.3 pads each side
-        size = fit_size(c['text'], maxw, 84 * u, 56 * u, 800) if len(c['text']) < 26 else 64 * u
         x, y, w = card_box(L, c, 0.14 if L.portrait else 0.2)
+        maxw = w - 2.7 * pad      # the box has 1.3 pads each side
+        size = fit_size(c['text'], maxw, 84 * u, 56 * u, 800) if len(c['text']) < 26 else 64 * u
         body = (f'<div class="t-title" style="font-size:{size:.0f}px">'
                 f'{hl_span(c["text"], c.get("hl"), f"color:{T.accent_on_dark}")}</div>')
         box = f'background: {DARK}; border-radius: {28 * u:.0f}px; padding: {pad:.0f}px {pad * 1.3:.0f}px;'
@@ -274,6 +287,7 @@ def build_card(L, T, c, cid):
     elif t == 'list':
         items = c['items'][:4]
         x, y, w = card_box(L, c, 0.06 + 0.055 * len(items))
+        if L.landscape: u *= max(0.78, min(1, w / (L.W * 0.38))); pad = 30 * u      # smaller type in a narrow card
         rows = []
         for k, it in enumerate(items):
             rid = f'{cid}-r{k}'

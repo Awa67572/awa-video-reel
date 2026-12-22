@@ -56,3 +56,13 @@ export const enter = (t: number, start: number, length: number, rise: number) =>
 		transform: p >= 1 ? undefined : `translateY(${(1 - p) * rise}px)`,
 	};
 };
+
+// Visible from the first frame: a small zoom that settles at exactly 1.
+export const settle = (t: number, start: number, length: number, from: number) => {
+	const p = interpolate(t, [start, start + length], [0, 1], {
+		extrapolateLeft: 'clamp',
+		extrapolateRight: 'clamp',
+		easing: Easing.out(Easing.cubic),
+	});
+	return {transform: p >= 1 ? undefined : `scale(${from + (1 - from) * p})`};
+};

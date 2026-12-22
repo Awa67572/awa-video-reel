@@ -43,7 +43,7 @@ It shows you the plan first and renders only after you say yes. You get two MP4s
 - **Steadier effects.** They stay on your face when your hands come up. On our test clip the biggest jump between two pictures went from 7.7% of the picture's width to 0.4%.
 - **Captions that read better.** Fewer single words flashing by, and lines that break where you'd pause.
 - **Smoother website recordings.** Every picture is taken at the exact speed it plays. Cookie banners are declined and pop-ups are moved out of the way.
-- **Easier to install.** One line to paste, on Windows and Mac.
+- **Easier to install.** One line to paste.
 - **Other languages.** Tell Claude which language you speak in the video.
 - **It never replaces an older edit** in your Downloads folder.
 

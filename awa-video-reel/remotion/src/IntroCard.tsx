@@ -3,7 +3,7 @@ import {AbsoluteFill, useCurrentFrame} from 'remotion';
 import {ANTON, INTER, T, accentColor, measureText, useCardFonts} from './theme';
 import {ClaudeLogo} from './ClaudeLogo';
 import type {FrameProps} from './layout';
-import {enter, useLayout} from './layout';
+import {settle, useLayout} from './layout';
 
 export type IntroCardProps = FrameProps & {
 	kicker: string;
@@ -32,11 +32,11 @@ export const IntroCard: React.FC<IntroCardProps> = ({kicker, word, claudeLogo, a
 	const {fps, seconds, u, safeW} = useLayout();
 	const t = frame / fps;
 
-	// About 0.4 s per element with a short stagger. Squeezed on very short cards,
-	// so the entrance always ends well before the last frame, which must be a clean still.
+	// Everything is on screen from the first picture (it is the cover people see before they press play)
+	// and settles into place, one after the other. Squeezed on very short cards, so it always ends
+	// well before the last frame, which must be a clean still.
 	const k = Math.min(1, (seconds * 0.6) / 0.52);
-	const rise = 24 * u;
-	const at = (i: number) => enter(t, i * 0.06 * k, 0.4 * k, rise);
+	const at = (i: number) => settle(t, i * 0.06 * k, 0.4 * k, i === (claudeLogo ? 2 : 1) ? 1.09 : 1.05);
 
 	const display = word.toUpperCase();
 	let wordSize = WORD * u;

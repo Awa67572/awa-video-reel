@@ -46,7 +46,7 @@ Works on vertical, 4:5, square and horizontal videos, with or without a person o
 | ffmpeg | `winget install Gyan.FFmpeg` | `brew install ffmpeg` |
 | Google Chrome or Microsoft Edge | `winget install Google.Chrome` | `brew install --cask google-chrome` |
 
-All free. On a Mac, `brew` is Homebrew, from brew.sh.
+All free. On a Mac, `brew` is Homebrew, from brew.sh. Version 1.2 was tested on Windows. If something goes wrong on a Mac, tell Claude what you see and it will fix the step.
 
 ## For Claude: how to install this for someone
 
